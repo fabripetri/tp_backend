@@ -1,0 +1,251 @@
+version: '3.9'
+
+services:
+  # ============================================
+  # KEYCLOAK (Proveedor de Identidad)
+  # ============================================
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0.4
+    container_name: keycloak
+    command: ["start-dev"]
+    restart: on-failure
+    environment:
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+    ports:
+      - "8080:8080"
+    # --- HEALTHCHECK CORREGIDO PARA KEYCLOAK 24 ---
+    healthcheck:
+        # Simplemente verifica si el puerto 8080 acepta conexiones
+        test: ["CMD-SHELL", "cat < /dev/null > /dev/tcp/127.0.0.1/8080"]
+        interval: 10s
+        timeout: 5s
+        retries: 20
+        start_period: 60s
+    networks:
+      - tp-net
+
+  # ============================================
+  # BASES DE DATOS SEPARADAS POR MICROSERVICIO
+  # ============================================
+
+  # Base de datos para Clientes Service
+  clientes-db:
+    image: postgres:15
+    container_name: clientes-db
+    restart: always
+    environment:
+      POSTGRES_DB: clientes_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "5432:5432"  # Puerto externo para desarrollo
+    volumes:
+      - clientes_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d clientes_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - tp-net
+
+  # Base de datos para Solicitudes Service
+  solicitudes-db:
+    image: postgres:15
+    container_name: solicitudes-db
+    restart: always
+    environment:
+      POSTGRES_DB: solicitudes_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "5433:5432"  # Puerto diferente externamente
+    volumes:
+      - solicitudes_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d solicitudes_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - tp-net
+
+  # Base de datos para Traslados Service
+  traslados-db:
+    image: postgres:15
+    container_name: traslados-db
+    restart: always
+    environment:
+      POSTGRES_DB: traslados_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "5434:5432"  # Puerto diferente externamente
+    volumes:
+      - traslados_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d traslados_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - tp-net
+
+  # ============================================
+  # MICROSERVICIOS
+  # ============================================
+
+  # API Gateway
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    container_name: api-gateway
+    restart: on-failure
+    ports:
+      - "9090:9090" # <--- CAMBIO: 9090 interno y externo
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SERVER_PORT: 9090 # <--- CAMBIO: Coincide con application.yaml
+      # URLs de los servicios
+      CLIENTES_SERVICE_URL: http://clientes-service:8081
+      SOLICITUDES_SERVICE_URL: http://solicitudes-service:8082
+      TRASLADOS_SERVICE_URL: http://traslados-service:8083
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      clientes-service:
+        condition: service_healthy
+      solicitudes-service:
+        condition: service_healthy
+      traslados-service:
+        condition: service_healthy
+    healthcheck:
+      # CAMBIO: El healthcheck debe apuntar al puerto interno 9090
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:9090/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - tp-net
+
+  # Clientes Service
+  clientes-service:
+    build:
+      context: ./clientes-service
+      dockerfile: Dockerfile
+    container_name: clientes-service
+    restart: on-failure
+    ports:
+      - "8081:8081"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://clientes-db:5432/clientes_db
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      SERVER_PORT: 8081
+    depends_on:
+      clientes-db:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8081/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - tp-net
+
+  # Solicitudes Service
+  solicitudes-service:
+    build:
+      context: ./solicitudes-service
+      dockerfile: Dockerfile
+    container_name: solicitudes-service
+    restart: on-failure
+    ports:
+      - "8082:8082"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://solicitudes-db:5432/solicitudes_db
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      SERVER_PORT: 8082
+      # URL del servicio de clientes para comunicación
+      SERVICES_CLIENTES_URL: http://clientes-service:8081
+    depends_on:
+      solicitudes-db:
+        condition: service_healthy
+      clientes-service:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8082/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - tp-net
+
+  # Traslados Service
+  traslados-service:
+    build:
+      context: ./traslados-service
+      dockerfile: Dockerfile
+    container_name: traslados-service
+    restart: on-failure
+    ports:
+      - "8083:8083"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://traslados-db:5432/traslados_db
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      SERVER_PORT: 8083
+      # URLs de otros servicios para comunicación
+      SERVICES_CLIENTES_URL: http://clientes-service:8081
+      SERVICES_SOLICITUDES_URL: http://solicitudes-service:8082
+      # Google Maps API Key (se lee del .env local)
+      GOOGLE_MAPS_API_KEY: ${GOOGLE_MAPS_API_KEY:-}
+    depends_on:
+      traslados-db:
+        condition: service_healthy
+      clientes-service:
+        condition: service_healthy
+      solicitudes-service:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8083/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - tp-net
+
+# ============================================
+# VOLÚMENES PERSISTENTES
+# ============================================
+volumes:
+  clientes_data:
+    driver: local
+  solicitudes_data:
+    driver: local
+  traslados_data:
+    driver: local
+
+# ============================================
+# RED COMPARTIDA
+# ============================================
+networks:
+  tp-net:
+    driver: bridge

@@ -1,0 +1,9 @@
+-- Eliminar las columnas antiguas de origen y destino
+ALTER TABLE SOLICITUDES DROP COLUMN origen;
+ALTER TABLE SOLICITUDES DROP COLUMN destino;
+
+-- Añadir las nuevas columnas para las coordenadas
+ALTER TABLE SOLICITUDES ADD COLUMN latitud_origen VARCHAR(255) NOT NULL;
+ALTER TABLE SOLICITUDES ADD COLUMN longitud_origen VARCHAR(255) NOT NULL;
+ALTER TABLE SOLICITUDES ADD COLUMN latitud_destino VARCHAR(255) NOT NULL;
+ALTER TABLE SOLICITUDES ADD COLUMN longitud_destino VARCHAR(255) NOT NULL;
